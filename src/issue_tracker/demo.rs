@@ -2,7 +2,7 @@ use std::{fs::File, io::Read as _, path::PathBuf};
 
 use async_trait::async_trait;
 
-use super::{IssueTrackerAdapter, Ticket, UpstreamError};
+use super::{IssueTrackerAdapter, Ticket, UpstreamError, User};
 
 pub struct DemoAdapter {
     source_folder: PathBuf,
@@ -52,5 +52,13 @@ impl IssueTrackerAdapter for DemoAdapter {
 
     async fn get_ticket_details(&self, ids: &[u64]) -> Result<Vec<Ticket>, UpstreamError> {
         Ok(ids.iter().flat_map(|i| self.load_ticket(*i)).collect())
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>, UpstreamError> {
+        Ok(vec![User {
+            id: 1,
+            username: "demo".into(),
+            fullname: None,
+        }])
     }
 }

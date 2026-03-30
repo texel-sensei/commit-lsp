@@ -4,7 +4,7 @@ use secure_string::SecureString;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
-use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
+use super::{IssueTrackerAdapter, Ticket, UpstreamError, User, builder::TrackerConfig};
 
 pub struct Gitlab {
     client: OnceCell<gitlab::AsyncGitlab>,
@@ -63,6 +63,11 @@ impl IssueTrackerAdapter for Gitlab {
             .into_iter()
             .map(|i| Ticket::new(i.iid, i.title, i.description))
             .collect())
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>, UpstreamError> {
+        // TODO
+        Ok(vec![])
     }
 }
 

@@ -3,7 +3,7 @@ use reqwest::{Method, StatusCode};
 use secure_string::SecureString;
 use serde::Serialize;
 
-use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
+use super::{IssueTrackerAdapter, Ticket, UpstreamError, User, builder::TrackerConfig};
 
 pub struct AzureDevops {
     pat: SecureString,
@@ -107,6 +107,11 @@ impl IssueTrackerAdapter for AzureDevops {
             .collect();
 
         Ok(items)
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>, UpstreamError> {
+        // TODO
+        Ok(vec![])
     }
 }
 

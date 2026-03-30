@@ -19,6 +19,7 @@ mod gitlab;
 pub struct IssueTracker {
     remote: Box<dyn IssueTrackerAdapter>,
     ticket_cache: Mutex<BTreeMap<u64, Ticket>>,
+    user_cache: Mutex<BTreeMap<u64, User>>,
 }
 
 impl IssueTracker {
@@ -26,6 +27,7 @@ impl IssueTracker {
         Self {
             remote: adapter,
             ticket_cache: Default::default(),
+            user_cache: Default::default(),
         }
     }
 
@@ -67,6 +69,21 @@ impl IssueTracker {
 
         Ok(Some(ticket.clone()))
     }
+
+    pub async fn request_users(&self) -> Result<Vec<User>, UpstreamError> {
+        let users = self.remote.list_users().await?;
+
+        self.user_cache
+            .lock()
+            .unwrap()
+            .extend(users.iter().map(|t| (t.id(), t.clone())));
+
+        Ok(users)
+    }
+
+    pub fn list_users(&self) -> Vec<User> {
+        self.user_cache.lock().unwrap().values().cloned().collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +91,27 @@ pub struct Ticket {
     id: u64,
     title: String,
     text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct User {
+    id: u64,
+    username: String,
+    fullname: Option<String>,
+}
+
+impl User {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn username(&self) -> &str {
+        self.username.as_ref()
+    }
+
+    pub fn fullname(&self) -> Option<&String> {
+        self.fullname.as_ref()
+    }
 }
 
 impl Ticket {
@@ -178,4 +216,6 @@ trait IssueTrackerAdapter: Send + Sync {
     /// Request additional detail (like title or description) for the given IDs from upstream.
     /// If any IDs are invalid, then they will not be included in the result Vec.
     async fn get_ticket_details(&self, ids: &[u64]) -> Result<Vec<Ticket>, UpstreamError>;
+
+    async fn list_users(&self) -> Result<Vec<User>, UpstreamError>;
 }

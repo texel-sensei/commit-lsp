@@ -6,7 +6,7 @@ use secure_string::SecureString;
 use serde::Deserialize;
 use tracing::info;
 
-use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
+use super::{IssueTrackerAdapter, Ticket, UpstreamError, User, builder::TrackerConfig};
 
 pub struct Github {
     username: OnceLock<String>,
@@ -25,7 +25,9 @@ struct ListIssuesResponse {
 
 #[derive(Deserialize, Debug, Clone)]
 struct UserResponse {
+    id: u64,
     login: String,
+    name: Option<String>,
 }
 
 impl Github {
@@ -132,5 +134,40 @@ impl IssueTrackerAdapter for Github {
             });
         }
         Ok(tickets)
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>, UpstreamError> {
+        // url: https://api.github.com/repos/<user>/<repo>/collaborators
+        let mut builder = self.client.request(
+            Method::GET,
+            format!(
+                "https://api.github.com/repos/{0}/{1}/collaborators",
+                self.owner, self.repo
+            ),
+        );
+        if let Some(token) = &self.token {
+            builder = builder.header("Authorization", format!("Bearer {}", token.unsecure()));
+        }
+        let result = builder
+            .header("User-Agent", "commit-lsp")
+            .header("Accept", "application/vnd.github.raw+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+
+        if !result.status().is_success() {
+            return Err(UpstreamError::Other(result.text().await?));
+        }
+
+        let response: Vec<UserResponse> = result.json().await?;
+
+        Ok(response
+            .into_iter()
+            .map(|i| User {
+                id: i.id,
+                username: i.login,
+                fullname: i.name,
+            })
+            .collect())
     }
 }
