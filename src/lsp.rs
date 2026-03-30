@@ -4,8 +4,9 @@ use tower_lsp::lsp_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionParams,
     CompletionResponse, DidChangeTextDocumentParams, DidOpenTextDocumentParams, Documentation,
     Hover, HoverContents, HoverParams, HoverProviderCapability, InitializeParams, InitializeResult,
-    InitializedParams, MarkedString, MessageType, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind, WorkDoneProgressOptions,
+    InitializedParams, MarkedString, MessageType, Range, ServerCapabilities, ServerInfo,
+    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextEdit,
+    WorkDoneProgressOptions,
 };
 
 use tower_lsp::jsonrpc::Result;
@@ -22,9 +23,13 @@ struct Backend {
     tracker: Option<Arc<IssueTracker>>,
 }
 impl Backend {
-    fn ticket_completion(&self, triggered: bool) -> Result<Option<CompletionResponse>> {
+    fn ticket_completion(
+        &self,
+        triggered: bool,
+        params: &TextDocumentPositionParams,
+    ) -> Option<Vec<CompletionItem>> {
         let Some(remote) = &self.tracker else {
-            return Ok(None);
+            return None;
         };
         let items: Vec<_> = remote
             .list_tickets()
@@ -33,11 +38,14 @@ impl Backend {
                 let short_title = ticket.title().truncate_ellipse_with(20, "…");
                 CompletionItem {
                     label: format!("#{}", ticket.id()),
-                    insert_text: if triggered {
-                        None
-                    } else {
-                        Some(format!("{}", ticket.id()))
-                    },
+                    text_edit: triggered.then(|| {
+                        TextEdit::new(
+                            Range::new(params.position, params.position),
+                            format!("{}", ticket.id()).into(),
+                        )
+                        .into()
+                    }),
+                    insert_text: triggered.then(|| format!("{}", ticket.id()).into()),
                     detail: Some(ticket.title().to_owned()),
                     kind: Some(CompletionItemKind::REFERENCE),
                     label_details: Some(CompletionItemLabelDetails {
@@ -51,10 +59,45 @@ impl Backend {
             .collect();
 
         if items.is_empty() {
-            return Ok(None);
+            return None;
+        }
+        Some(items)
+    }
+
+    fn user_completion(
+        &self,
+        triggered: bool,
+        params: &TextDocumentPositionParams,
+    ) -> Option<Vec<CompletionItem>> {
+        let Some(remote) = &self.tracker else {
+            return None;
+        };
+        let items: Vec<_> = remote
+            .list_users()
+            .iter()
+            .map(|user| CompletionItem {
+                label: format!("@{}", user.username()),
+                text_edit: triggered.then(|| {
+                    TextEdit::new(
+                        Range::new(params.position, params.position),
+                        user.username().into(),
+                    )
+                    .into()
+                }),
+                insert_text: triggered.then(|| user.username().into()),
+                detail: user.fullname().map(|s| s.clone()),
+                kind: Some(CompletionItemKind::TEXT),
+                label_details: None,
+                documentation: None,
+                ..Default::default()
+            })
+            .collect();
+
+        if items.is_empty() {
+            return None;
         }
 
-        Ok(Some(CompletionResponse::Array(items)))
+        Some(items)
     }
 }
 
@@ -69,7 +112,7 @@ impl LanguageServer for Backend {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 completion_provider: Some(tower_lsp::lsp_types::CompletionOptions {
                     resolve_provider: Some(false),
-                    trigger_characters: Some(vec!["#".to_owned(), "(".to_owned()]),
+                    trigger_characters: Some(vec!["#".to_owned(), "(".to_owned(), "@".to_owned()]),
                     all_commit_characters: None,
                     work_done_progress_options: WorkDoneProgressOptions {
                         work_done_progress: None,
@@ -100,6 +143,25 @@ impl LanguageServer for Backend {
                             format!("Failed to retrieve ticket information: {err}"),
                         )
                         .await;
+                }
+
+                let result = tracker.request_users().await;
+
+                match result {
+                    Err(err) => {
+                        client
+                            .log_message(
+                                MessageType::WARNING,
+                                format!("Failed to retrieve users: {err}"),
+                            )
+                            .await;
+                    }
+                    Ok(users) => {
+                        let count = users.len();
+                        client
+                            .log_message(MessageType::INFO, format!("loaded {count} users"))
+                            .await;
+                    }
                 }
             });
         }
@@ -224,11 +286,15 @@ impl LanguageServer for Backend {
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let position = &params.text_document_position;
         if params.text_document_position.position.line == 0 {
             let analysis = self.analysis.lock().unwrap();
             let trigger_character = params.context.and_then(|c| c.trigger_character);
             if trigger_character.as_ref().is_some_and(|c| c == "#") {
-                return self.ticket_completion(true);
+                return Ok(self.ticket_completion(true, position).map(|i| i.into()));
+            }
+            if trigger_character.as_ref().is_some_and(|c| c == "@") {
+                return Ok(self.user_completion(true, position).map(|i| i.into()));
             }
             let items = if trigger_character.is_some_and(|c| c == "(") {
                 analysis.get_commit_scopes()
@@ -250,12 +316,30 @@ impl LanguageServer for Backend {
                 })
                 .collect();
             if items.is_empty() {
+                info!("No items for completion");
                 return Ok(None);
             }
 
+            info!("Found {} items for completion", items.len());
             return Ok(Some(CompletionResponse::Array(items)));
         }
-        self.ticket_completion(false)
+        let trigger_character = params.context.and_then(|c| c.trigger_character);
+        if trigger_character.as_ref().is_some_and(|c| c == "#") {
+            return Ok(self.ticket_completion(true, position).map(|i| i.into()));
+        }
+        if trigger_character.as_ref().is_some_and(|c| c == "@") {
+            return Ok(self.user_completion(true, position).map(|i| i.into()));
+        }
+        let tickets = self.ticket_completion(false, position);
+        let users = self.user_completion(false, position);
+        return Ok((match tickets {
+            None => users,
+            Some(t) => match users {
+                None => Some(t),
+                Some(u) => Some(vec![t, u].concat()),
+            },
+        })
+        .map(|c| c.into()));
     }
 }
 

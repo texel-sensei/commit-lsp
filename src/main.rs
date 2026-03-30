@@ -78,6 +78,24 @@ async fn main() -> ExitCode {
                         check.error(e.to_string());
                     }
                 }
+                let check = health.start("request users");
+                match remote.request_users().await {
+                    Ok(users) if !users.is_empty() => {
+                        let example = users.first().unwrap();
+                        check.ok_with(format!(
+                            "Example user: #{} '{}' \"{}\"",
+                            example.id(),
+                            example.username(),
+                            example.fullname().map(|s| s.clone()).unwrap_or_default()
+                        ));
+                    }
+                    Ok(_) => {
+                        check.warn("Got empty list of users");
+                    }
+                    Err(e) => {
+                        check.error(e.to_string());
+                    }
+                }
             }
         }
     }
